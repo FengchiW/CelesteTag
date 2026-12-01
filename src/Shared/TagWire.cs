@@ -24,9 +24,9 @@ internal sealed record Presence(string Area, int Side, string Room, float X, flo
         MathF.Abs(Bottom - Y) <= 16;
 }
 
-internal sealed record TagUpdate(int Protocol, Presence Position);
+internal sealed record TagUpdate(int Protocol, Presence Position, bool SupportsGhostChase = false);
 internal sealed record TagPlayer(int Id, Presence Position);
-internal sealed record TagSnapshot(int YourId, int? It, float Cooldown, TagPlayer[] Players);
+internal sealed record TagSnapshot(int YourId, int? It, float Cooldown, TagPlayer[] Players, bool GhostChase = false);
 
 internal static class TagWire
 {

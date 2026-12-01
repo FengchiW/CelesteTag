@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Celeste;
 using Celeste.Mod;
 using Microsoft.Xna.Framework;
@@ -17,6 +18,8 @@ public sealed class TagModule : EverestModule
     private static TagModule? instance;
     private TagConnection? connection;
     private TagOverlay? overlay;
+    private Presence lastChasePosition = Presence.Away;
+    private long ghostProtectionStarted;
 
     public override Type SettingsType => typeof(TagSettings);
 
@@ -71,6 +74,7 @@ public sealed class TagModule : EverestModule
         connection = null;
         overlay?.RemoveSelf();
         overlay = null;
+        lastChasePosition = Presence.Away;
     }
 
     private void OnUpdate(On.Monocle.Engine.orig_Update orig, Engine engine, GameTime gameTime)
@@ -84,6 +88,7 @@ public sealed class TagModule : EverestModule
             current.Publish(Presence.Away);
             overlay?.RemoveSelf();
             overlay = null;
+            lastChasePosition = Presence.Away;
             return;
         }
 
@@ -94,12 +99,29 @@ public sealed class TagModule : EverestModule
             level.Add(overlay);
         }
 
-        current.Publish(GetPresence(level));
+        Player? player = level.Tracker.GetEntity<Player>();
+        Presence position = GetPresence(level, player);
+        TagSnapshot? state = current.Snapshot;
+        if (state is { GhostChase: true } && position.Active && player is not null)
+        {
+            if (!lastChasePosition.Active || !lastChasePosition.SameRoom(position))
+                ghostProtectionStarted = Stopwatch.GetTimestamp();
+
+            if (Stopwatch.GetElapsedTime(ghostProtectionStarted).TotalSeconds >= 1 &&
+                state.Players.FirstOrDefault(ghost => ghost.Id != state.YourId && position.Touches(ghost.Position)) is { } hit)
+            {
+                Vector2 direction = position.X < hit.Position.X ? -Vector2.UnitX : Vector2.UnitX;
+                if (player.Die(direction) is not null)
+                    position = Presence.Away;
+            }
+        }
+
+        lastChasePosition = state is { GhostChase: true } ? position : Presence.Away;
+        current.Publish(position);
     }
 
-    private static Presence GetPresence(Level level)
+    private static Presence GetPresence(Level level, Player? player)
     {
-        Player? player = level.Tracker.GetEntity<Player>();
         if (level.Paused || level.Transitioning || player is not { Dead: false, InControl: true, Collider: not null })
             return Presence.Away;
 
@@ -139,7 +161,10 @@ public sealed class TagModule : EverestModule
                 status += "  /  Cooldown";
 
             Color tagged = new(255, 200, 89);
-            DrawLabel(status, hud, Vector2.Zero, state.It == state.YourId ? tagged : Color.White);
+            Color lethal = new(255, 112, 175);
+            if (state.GhostChase)
+                status = state.Players.Length == 0 ? "GHOST CHASE  /  Waiting for echoes" : "GHOST CHASE  /  Avoid the echoes";
+            DrawLabel(status, hud, Vector2.Zero, state.GhostChase ? lethal : state.It == state.YourId ? tagged : Color.White);
 
             foreach (TagPlayer remote in state.Players)
             {
@@ -149,7 +174,7 @@ public sealed class TagModule : EverestModule
                     continue;
 
                 bool isIt = remote.Id == state.It;
-                Color color = isIt ? tagged : new Color(143, 225, 255);
+                Color color = state.GhostChase ? lethal : isIt ? tagged : new Color(143, 225, 255);
                 var feet = new Vector2(position.X, position.Y);
                 if (GFX.Game.Has("characters/player/idle00"))
                 {
@@ -162,7 +187,10 @@ public sealed class TagModule : EverestModule
                         position.Right - position.Left, position.Bottom - position.Top, color);
                 }
 
-                string label = isIt ? $"P{remote.Id} - IT" : $"P{remote.Id}";
+                if (state.GhostChase)
+                    Draw.HollowRect(position.Left, position.Top, position.Right - position.Left, position.Bottom - position.Top, lethal);
+
+                string label = state.GhostChase ? $"P{remote.Id} ECHO" : isIt ? $"P{remote.Id} - IT" : $"P{remote.Id}";
                 DrawLabel(label, feet - new Vector2(0, 16), new Vector2(0.5f, 1f), color);
             }
         }

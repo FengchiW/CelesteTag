@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net.Sockets;
 using System.Text.Json;
 
@@ -5,13 +6,24 @@ namespace CelesteTag;
 
 internal sealed class TagConnection : IDisposable
 {
+    private sealed record ReceivedSnapshot(TagSnapshot Value, long At);
+
     private readonly CancellationTokenSource stopping = new();
     private readonly Task worker;
     private volatile Presence local = Presence.Away;
-    private volatile TagSnapshot? snapshot;
+    private volatile ReceivedSnapshot? snapshot;
     private volatile string status = "Connecting to tag host...";
 
-    public TagSnapshot? Snapshot => snapshot;
+    public TagSnapshot? Snapshot
+    {
+        get
+        {
+            ReceivedSnapshot? received = snapshot;
+            if (received is { Value.GhostChase: true } && Stopwatch.GetElapsedTime(received.At).TotalSeconds > 0.5)
+                return received.Value with { Players = [] };
+            return received?.Value;
+        }
+    }
     public string Status => status;
 
     public TagConnection(string host, int port)
@@ -52,9 +64,10 @@ internal sealed class TagConnection : IDisposable
             while (!cancellation.IsCancellationRequested)
             {
                 timeout.CancelAfter(TimeSpan.FromSeconds(4));
-                await TagWire.Write(stream, new TagUpdate(TagWire.Protocol, local), timeout.Token)
+                await TagWire.Write(stream, new TagUpdate(TagWire.Protocol, local, SupportsGhostChase: true), timeout.Token)
                     .ConfigureAwait(false);
-                snapshot = await TagWire.Read<TagSnapshot>(stream, timeout.Token).ConfigureAwait(false);
+                TagSnapshot state = await TagWire.Read<TagSnapshot>(stream, timeout.Token).ConfigureAwait(false);
+                snapshot = new ReceivedSnapshot(state, Stopwatch.GetTimestamp());
                 await Task.Delay(50, cancellation).ConfigureAwait(false);
             }
         }
